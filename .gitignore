@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Data & Database (Keep raw/processed files out of Git repo)
+data/raw/*.csv
+data/processed/*.csv
+data/processed/*.db
+
+# Models & MLflow
+models/*.pkl
+models/*.joblib
+mlruns/
+mlflow.db
+
+# Environment & IDE
+.env
+.vscode/
+.idea/
+.DS_Store
