@@ -29,12 +29,11 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from src.data_preprocessing import build_features
+from src.model_loader import load_model_bundle
 
 DEFAULT_DB = BASE_DIR / "data" / "processed" / "retail_sales.db"
 DEFAULT_MODEL = BASE_DIR / "models" / "best_model.pkl"
 DEFAULT_OUT = BASE_DIR / "data" / "processed" / "submission.csv"
-
-REQUIRED_BUNDLE_KEYS = ("model", "feature_cols", "log_target", "artifacts")
 
 TEST_RENAME = {
     "Id": "id", "Store": "store_id", "DayOfWeek": "day_of_week", "Date": "sale_date",
@@ -50,21 +49,6 @@ STORE_RENAME = {
     "Promo2": "promo2", "Promo2SinceWeek": "promo2_since_week",
     "Promo2SinceYear": "promo2_since_year", "PromoInterval": "promo_interval",
 }
-
-
-def load_bundle(model_path: Path) -> dict:
-    if not model_path.exists():
-        raise SystemExit(f"Model not found: {model_path}\nRun `python -m src.train_model` first.")
-    bundle = joblib.load(model_path)
-    if not isinstance(bundle, dict):
-        raise SystemExit(f"{model_path} is not a training bundle. Re-run `python -m src.train_model`.")
-    missing = [k for k in REQUIRED_BUNDLE_KEYS if k not in bundle]
-    if missing:
-        raise SystemExit(
-            f"{model_path} is missing {missing}. Re-run `python -m src.train_model` so the bundle "
-            "carries feature_cols, log_target and the training artifacts."
-        )
-    return bundle
 
 
 def load_test_from_db(db_path: Path) -> pd.DataFrame:
@@ -122,12 +106,14 @@ def parse_args(argv=None):
     parser.add_argument("--store-csv", type=Path, default=None, help="Raw store.csv (required with --test-csv)")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--model-source", choices=["auto", "registry", "local"], default="auto",
+                        help="auto = MLflow registry @champion when reachable, else models/best_model.pkl")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    bundle = load_bundle(args.model)
+    bundle, model_source = load_model_bundle(args.model, source=args.model_source, base_dir=BASE_DIR)
 
     if args.test_csv is not None:
         if args.store_csv is None:
@@ -151,7 +137,7 @@ def main(argv=None):
 
     closed = int((df["open"] == 0).sum())
     print(f"Source: {source}")
-    print(f"Model: {bundle.get('model_name', 'unknown')} | log_target={bundle['log_target']}")
+    print(f"Model: {bundle.get('model_name', 'unknown')} | source={model_source} | log_target={bundle['log_target']}")
     print(f"Rows scored: {len(submission):,} | closed days forced to 0: {closed:,}")
     print(f"Predicted sales: mean={submission['Sales'].mean():.2f} | min={submission['Sales'].min():.2f} | max={submission['Sales'].max():.2f}")
     print(f"Wrote {args.out}")

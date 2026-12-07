@@ -9,8 +9,9 @@ scikit-learn==1.5.2
 lightgbm==4.5.0
 joblib==1.4.2
 
-# Experiment tracking
+# Experiment tracking + hyperparameter search
 mlflow==2.17.2
+optuna==5.1.0
 
 # Dashboards
 plotly==5.24.1

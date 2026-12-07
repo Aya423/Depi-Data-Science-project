@@ -410,6 +410,11 @@ def render_tab(tab, start_date, end_date, selected_types, selected_assortments, 
                     children=[
                         html.Div([html.H4("Validation RMSPE"), html.H2(rmspe_display)], className="kpi-card"),
                         html.Div([html.H4("Validation Window"), html.H2("Last 42 Days")], className="kpi-card"),
+                        html.Div(
+                            [html.H4("Model Source"),
+                             html.H2(cache.get("model_source", "local best_model.pkl"))],
+                            className="kpi-card",
+                        ),
                     ],
                 ),
                 html.Div(

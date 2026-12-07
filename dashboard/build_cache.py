@@ -30,6 +30,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from src.data_preprocessing import build_features
+from src.model_loader import load_model_bundle
 
 DEFAULT_DB = BASE_DIR / "data" / "processed" / "retail_sales.db"
 DEFAULT_MODEL = BASE_DIR / "models" / "best_model.pkl"
@@ -72,21 +73,6 @@ SELECT
 FROM sales t
 LEFT JOIN stores s ON t.store_id = s.store_id
 """
-
-
-def load_bundle(model_path: Path) -> dict:
-    if not model_path.exists():
-        raise SystemExit(f"Model not found: {model_path}\nRun `python -m src.train_model` first.")
-    bundle = joblib.load(model_path)
-    if not isinstance(bundle, dict):
-        raise SystemExit(f"{model_path} is not a training bundle. Re-run `python -m src.train_model`.")
-    missing = [k for k in REQUIRED_BUNDLE_KEYS if k not in bundle]
-    if missing:
-        raise SystemExit(
-            f"{model_path} is missing {missing}. Re-run `python -m src.train_model` so the bundle "
-            "carries feature_cols, log_target and the training artifacts."
-        )
-    return bundle
 
 
 def rmspe(y_true: np.ndarray, y_pred: np.ndarray) -> float:
@@ -143,8 +129,14 @@ def parse_benchmark_report(report_path: Path) -> pd.DataFrame:
         print(f"[WARNING] Benchmark report not found at {report_path}; the Model Performance tab will be empty.")
         return empty
 
-    table_lines = [line.strip() for line in report_path.read_text(encoding="utf-8").splitlines()
-                   if line.strip().startswith("|")]
+    # Only the first table in the report is the model comparison table.
+    table_lines = []
+    for line in report_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            table_lines.append(stripped)
+        elif table_lines:
+            break
     if len(table_lines) < 3:
         print(f"[WARNING] No markdown table found in {report_path}.")
         return empty
@@ -277,6 +269,8 @@ def parse_args(argv=None):
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="Model bundle written by src/train_model.py")
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT, help="Benchmark report written by src/train_model.py")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Where dashboard_cache.pkl is written")
+    parser.add_argument("--model-source", choices=["auto", "registry", "local"], default="auto",
+                        help="auto = MLflow registry @champion when reachable, else the local bundle")
     parser.add_argument("--val-days", type=int, default=None, help="Validation window length (defaults to the bundle's)")
     return parser.parse_args(argv)
 
@@ -287,11 +281,11 @@ def main(argv=None):
     if not args.db.exists():
         raise SystemExit(f"Database not found: {args.db}\nRun `python sql/02_ingest_data.py` first.")
 
-    bundle = load_bundle(args.model)
+    bundle, model_source = load_model_bundle(args.model, source=args.model_source, base_dir=BASE_DIR)
     val_days = args.val_days or int(bundle["artifacts"].get("val_days", 42))
 
     print(f"Database : {args.db}")
-    print(f"Model    : {args.model} ({bundle.get('model_name', 'unknown')})")
+    print(f"Model    : {bundle.get('model_name', 'unknown')} ({model_source})")
     print(f"Report   : {args.report}")
 
     with sqlite3.connect(args.db) as conn:
@@ -303,6 +297,8 @@ def main(argv=None):
         **{k: v for k, v in aggregates.items() if k != "raw_snake"},
         **forecasts,
         "benchmark_df": parse_benchmark_report(args.report),
+        "model_source": model_source,
+        "model_name": bundle.get("model_name", "unknown"),
     }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

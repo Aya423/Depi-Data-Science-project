@@ -6,127 +6,144 @@
 ## Project Overview
 
 An end-to-end retail sales intelligence platform: relational SQL analytics, exploratory
-data analysis, supervised regression forecasting tracked with MLflow, a batch prediction
-step that produces a Kaggle submission, and dual executive dashboards built with
-**Plotly/Dash** and **Streamlit**.
+data analysis, tuned regression forecasting tracked and registered with MLflow, a batch
+prediction step that produces a Kaggle submission, and dual executive dashboards built
+with **Plotly/Dash** and **Streamlit**.
 
 ## Repository Structure
 
 ```text
 retail-sales-intelligence/
+├── .streamlit/         # Streamlit light-theme configuration
 ├── data/
-│   ├── raw/            # Place train.csv, test.csv, store.csv, sample_submission.csv here
-│   └── processed/      # SQLite database (retail_sales.db) & submission.csv
-├── sql/                # Phase 1: schema, ingestion script, and KPI queries
-├── notebooks/          # Phase 2 & 3: EDA and modelling notebooks
-├── src/                # Phase 3: preprocessing, training, evaluation, batch prediction
+│   ├── raw/            # Kaggle files go here (train.csv, test.csv, store.csv, sample_submission.csv)
+│   ├── sample/         # Small synthetic sample so the pipeline runs without the Kaggle download
+│   └── processed/      # SQLite database + submission.csv
+├── sql/                # Phase 1: schema, ingestion script (CLI), KPI queries
+├── notebooks/          # Phase 2 & 3: EDA and model benchmark (executed)
+├── scripts/            # get_data.py (Kaggle download) and make_sample.py
+├── src/
 │   ├── data_preprocessing.py  # build_features() — the single source of model features
-│   ├── train_model.py         # trains 4 models, logs to MLflow, saves best_model.pkl
-│   ├── evaluate.py            # MAE / RMSE / R2 / RMSPE metrics + re-scoring CLI
-│   └── predict.py             # writes submission.csv (Id, Sales) from test data
+│   ├── baselines.py           # naive and seasonal-naive baselines
+│   ├── train_model.py         # tuning + training + registry
+│   ├── evaluate.py            # MAE / RMSE / R2 / RMSPE + re-scoring CLI
+│   ├── model_loader.py        # registry @champion first, local bundle fallback
+│   └── predict.py             # writes submission.csv (Id, Sales)
 ├── models/             # best_model.pkl (model + feature list + training artifacts)
 ├── dashboard/          # Phase 4: Dash + Streamlit dashboards and the cache builder
-│   ├── .streamlit/         # Streamlit light-theme configuration (config.toml)
-│   ├── assets/style.css
-│   ├── app.py                 # Plotly/Dash executive dashboard
-│   ├── streamlit_app.py       # Streamlit executive dashboard
-│   └── build_cache.py         # precomputes aggregates and forecasts into dashboard_cache.pkl
-├── docs/               # Project documentation and the generated benchmark report
-├── .gitignore
+├── docs/               # documentation + generated benchmark report
 ├── requirements.txt
 └── README.md
 ```
 
-## End-to-End Quick Start
+## Quick Start
 
-### 1. Environment setup
-
-Python 3.10 is assumed. Versions are pinned in `requirements.txt`.
+### 1. Environment (Python 3.10, versions pinned)
 
 ```bash
-# conda (what this project was developed on)
 conda create -n retail_env python=3.10 -y
 conda activate retail_env
 pip install -r requirements.txt
-
-# or plain venv
-python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
 ```
 
-### 2. Place raw data
+### 2. Data
 
-Copy `train.csv`, `test.csv`, `store.csv`, and `sample_submission.csv` into `data/raw/`.
-
-### 3. Phase 1 — Build and populate the database
+Full run (needs a Kaggle account, ~119 MB):
 
 ```bash
-python sql/02_ingest_data.py
+python scripts/get_data.py          # downloads with the Kaggle CLI, or prints exact manual steps
 ```
 
-Optional: run the KPI queries in `sql/03_kpi_and_analytics.sql` against
-`data/processed/retail_sales.db`.
-
-### 4. Phase 3 — Train, benchmark, and score
+Fast demo without Kaggle (bundled synthetic sample, 40 stores × 120 days):
 
 ```bash
-# trains Ridge / Decision Tree / Random Forest / LightGBM, logs runs to MLflow,
-# writes models/best_model.pkl and docs/Model_Benchmark_Report.md
-python -m src.train_model
-
-# re-scores the saved model on the held-out window (metrics only)
-python -m src.evaluate
-
-# writes data/processed/submission.csv with columns Id,Sales
-python -m src.predict
+python sql/02_ingest_data.py --raw-dir data/sample --db data/processed/retail_sales.db
 ```
 
-`best_model.pkl` is a bundle: `model`, `model_name`, `feature_cols`, `log_target`, and
-`artifacts` (competition-distance median, store-level sales statistics, global fallbacks).
-Every later step reads those artifacts instead of rebuilding features on its own.
+`data/sample/README.md` explains what the sample is and is not.
 
-Optional MLflow UI:
+### 3. Phase 1 — database
 
 ```bash
-mlflow ui    # http://127.0.0.1:5000
+python sql/02_ingest_data.py                       # data/raw -> data/processed/retail_sales.db
+python sql/02_ingest_data.py --raw-dir X --db Y    # explicit paths
 ```
 
-### 5. Phase 4 — Build the dashboard cache and launch a dashboard
+### 4. Phase 3 — tune, train, benchmark, register
 
 ```bash
-# explicit paths; nothing is discovered by globbing
+python -m src.train_model                 # Optuna search, 8 trials per family, registers @champion
+python -m src.train_model --no-tune       # skip the search, train the default configurations
+python -m src.train_model --trials 20     # deeper search
+python -m src.evaluate                    # re-score the saved model on the held-out window
+python -m src.predict                     # writes data/processed/submission.csv (Id, Sales)
+```
+
+`train_model` writes `models/best_model.pkl`, `docs/Model_Benchmark_Report.md`, an MLflow
+parent run with one child run per model family, and the `retail_sales_best@champion`
+registry entry.
+
+### 5. Phase 4 — dashboards
+
+```bash
 python dashboard/build_cache.py \
     --db data/processed/retail_sales.db \
     --model models/best_model.pkl \
     --report docs/Model_Benchmark_Report.md \
     --out dashboard/dashboard_cache.pkl
+
+python dashboard/app.py                     # http://127.0.0.1:8050
+streamlit run dashboard/streamlit_app.py    # http://localhost:8501
 ```
 
-Plotly/Dash app:
+## How the model is chosen
 
-```bash
-python dashboard/app.py          # http://127.0.0.1:8050
-```
+- **Split:** the last 42 days of history are held out; nothing from that window is used in
+  training or in the search.
+- **Search:** Optuna (TPE) over each family's space, scored by chronological
+  `TimeSeriesSplit(3)` RMSE. Without Optuna installed it falls back to
+  `RandomizedSearchCV`. The search can run on a subsample of training rows
+  (`--tune-sample-rows`, default 200k) so it stays practical on the full 1M-row dataset.
+- **Reported score:** each tuned pipeline is refit on the whole training window and scored
+  once on the held-out window. That is the test score in the report.
+- **Baselines:** naive (last known value per store) and seasonal naive (same weekday last
+  week) are scored on the same held-out rows, and the report states the percentage
+  improvement over each. This is the evidence for the "10% better than baseline"
+  requirement (NFR-1).
+- **Tracking:** one MLflow parent run per tuning session with a nested child run per model
+  family; MLflow autologging records the final refit of each family.
 
-Streamlit app (run from inside the dashboard folder; the theme config lives in `dashboard/.streamlit/config.toml`):
+## Model registry and the `@champion` alias
 
-```bash
-cd dashboard
-streamlit run streamlit_app.py    # http://localhost:8501
-```
+`train_model` registers the best run as `retail_sales_best` and moves the `champion` alias
+onto that version. `src/predict.py` and `dashboard/build_cache.py` load
+`models:/retail_sales_best@champion` when a tracking URI with a registry is reachable, and
+otherwise fall back silently to `models/best_model.pkl`.
 
+Tracking URI resolution order: `MLFLOW_TRACKING_URI`, then the project's `mlflow.db`, then
+`mlruns/`. Pass `--model-source registry|local|auto` (default `auto`) to force one path.
+The dashboard shows which one was used in the Model Performance tab.
 
-## Dashboard Modules
+## Dashboards
 
 1. **Overview:** network revenue, customers, average basket, daily trend, store-type share, monthly breakdown.
 2. **Stores Analysis:** top/bottom 10 stores, competition-distance scatter, searchable store directory.
 3. **Promo & Seasonality:** promo lift by store type, day-of-week patterns, month × weekday heatmap, holiday performance.
-4. **Demand Forecast:** actual vs. predicted on the validation window, the future test-period forecast, and residuals.
-5. **Model Performance:** validation RMSPE, the multi-model benchmark table, and top 15 feature importances.
+4. **Demand Forecast:** actual vs. predicted on the validation window, the test-period forecast, residuals.
+5. **Model Performance:** validation RMSPE, benchmark table (models + baselines), top 15 features, model source.
 
-Note: tabs 2, 3 and 5 read full-period aggregates from the cache, so the global date and
-promo filters only change the Overview tab.
+Tabs 2, 3 and 5 read full-period aggregates from the cache, so the global date and promo
+filters only change the Overview tab.
+
+## Reproducibility notes
+
+- `data/processed/submission.csv` in this repository was generated from the **sample**
+  dataset. Re-run `python -m src.predict` after training on the real Kaggle data before
+  submitting anything to Kaggle.
+- `notebooks/03_modeling_benchmark.ipynb` is executed; its outputs come from the sample run
+  (stated in its first cell).
+- `mlflow.db`, `mlruns/`, model pickles and the dashboard cache stay out of Git; the
+  registry and the cache are rebuilt by the commands above.
 
 ## Git Branching Strategy
 

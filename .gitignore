@@ -9,6 +9,8 @@ venv/
 data/raw/*.csv
 data/processed/*.csv
 data/processed/*.db
+# ...except the submission, which is a deliverable
+!data/processed/submission.csv
 
 # Models & MLflow
 models/*.pkl

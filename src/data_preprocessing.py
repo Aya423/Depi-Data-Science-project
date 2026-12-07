@@ -144,6 +144,10 @@ def prepare_train_val_split(db_path: Path, val_days: int = 42):
     tr_raw = train_df[train_df["sale_date"] < cutoff_date].copy()
     va_raw = train_df[train_df["sale_date"] >= cutoff_date].copy()
 
+    # Chronological order matters: the CV folds in src/train_model.py are time-ordered.
+    tr_raw = tr_raw.sort_values(["sale_date", "store_id"]).reset_index(drop=True)
+    va_raw = va_raw.sort_values(["sale_date", "store_id"]).reset_index(drop=True)
+
     # Fit imputation & store-level target stats strictly on the training split
     comp_median = float(tr_raw["competition_distance"].median())
     tr_eng = engineer_features(tr_raw, comp_median)

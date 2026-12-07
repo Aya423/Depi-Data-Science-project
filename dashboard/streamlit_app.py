@@ -381,6 +381,7 @@ with tab5:
     m1, m2 = st.columns(2)
     m1.metric("Validation RMSPE", rmspe_display)
     m2.metric("Validation Window", "Last 42 Days")
+    st.caption(f"Model source: {cache.get('model_source', 'local best_model.pkl')}")
 
     bm1, bm2 = st.columns(2)
     with bm1:
