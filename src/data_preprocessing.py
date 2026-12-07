@@ -2,6 +2,10 @@
 Phase 3: Data Preprocessing & Feature Engineering
 Loads data from Phase 1 SQLite DB, applies EDA-driven cleaning,
 and creates leakage-free features with a time-based validation split.
+
+`build_features` is the single place where model features are assembled. Training,
+dashboard cache building and batch prediction all call it, so the features the model
+was trained on are exactly the features it is scored and served with.
 """
 
 import sqlite3
@@ -23,6 +27,8 @@ NUM_FEATURES = [
 ]
 
 CAT_FEATURES = ["state_holiday", "store_type", "assortment"]
+
+FEATURE_COLS = NUM_FEATURES + CAT_FEATURES
 
 
 def load_from_db(db_path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -96,42 +102,68 @@ def engineer_features(df: pd.DataFrame, comp_dist_median: float) -> pd.DataFrame
     return d
 
 
+def compute_store_stats(train_features: pd.DataFrame) -> tuple[pd.DataFrame, float, float]:
+    """Store-level target statistics, fitted on the training split only."""
+    store_stats = train_features.groupby("store_id")["sales"].agg(
+        store_avg_sales="mean", store_med_sales="median"
+    ).reset_index()
+    return store_stats, float(train_features["sales"].mean()), float(train_features["sales"].median())
+
+
+def build_features(
+    df: pd.DataFrame,
+    comp_dist_median: float,
+    store_stats: pd.DataFrame | None = None,
+    global_mean: float | None = None,
+    global_med: float | None = None,
+) -> pd.DataFrame:
+    """Assemble the full model feature frame.
+
+    Every caller (training, dashboard cache, batch prediction) passes the artifacts
+    saved with the model, so no feature is ever silently filled with a placeholder.
+    """
+    d = engineer_features(df, comp_dist_median)
+
+    if store_stats is None:
+        raise ValueError("store_stats is required: store_avg_sales/store_med_sales are model features.")
+    d = d.merge(store_stats, on="store_id", how="left")
+    d["store_avg_sales"] = d["store_avg_sales"].fillna(global_mean)
+    d["store_med_sales"] = d["store_med_sales"].fillna(global_med)
+
+    missing = [c for c in FEATURE_COLS if c not in d.columns]
+    if missing:
+        raise ValueError(f"Feature frame is missing required columns: {missing}")
+    return d
+
+
 def prepare_train_val_split(db_path: Path, val_days: int = 42):
-    train_df, test_df = load_from_db(db_path)
+    train_df, _ = load_from_db(db_path)
 
     # Time-based split (last 6 weeks = 42 days) to prevent temporal leakage
     cutoff_date = train_df["sale_date"].max() - pd.Timedelta(days=val_days - 1)
     tr_raw = train_df[train_df["sale_date"] < cutoff_date].copy()
     va_raw = train_df[train_df["sale_date"] >= cutoff_date].copy()
 
-    # Fit imputation & store-level target stats strictly on training split
-    comp_median = tr_raw["competition_distance"].median()
-    tr_fe = engineer_features(tr_raw, comp_median)
-    va_fe = engineer_features(va_raw, comp_median)
+    # Fit imputation & store-level target stats strictly on the training split
+    comp_median = float(tr_raw["competition_distance"].median())
+    tr_eng = engineer_features(tr_raw, comp_median)
+    store_stats, global_mean, global_med = compute_store_stats(tr_eng)
 
-    store_stats = tr_fe.groupby("store_id")["sales"].agg(
-        store_avg_sales="mean", store_med_sales="median"
-    ).reset_index()
-    global_mean = float(tr_fe["sales"].mean())
-    global_med = float(tr_fe["sales"].median())
+    tr_fe = build_features(tr_raw, comp_median, store_stats, global_mean, global_med)
+    va_fe = build_features(va_raw, comp_median, store_stats, global_mean, global_med)
 
-    tr_fe = tr_fe.merge(store_stats, on="store_id", how="left")
-    va_fe = va_fe.merge(store_stats, on="store_id", how="left")
-    va_fe["store_avg_sales"] = va_fe["store_avg_sales"].fillna(global_mean)
-    va_fe["store_med_sales"] = va_fe["store_med_sales"].fillna(global_med)
-
-    feature_cols = NUM_FEATURES + CAT_FEATURES
-    X_train = tr_fe[feature_cols]
+    X_train = tr_fe[FEATURE_COLS]
     y_train_log = np.log1p(tr_fe["sales"].values)
 
-    X_val = va_fe[feature_cols]
+    X_val = va_fe[FEATURE_COLS]
     y_val_actual = va_fe["sales"].values
 
     artifacts = {
-        "comp_median": float(comp_median),
+        "comp_median": comp_median,
         "store_stats": store_stats,
         "global_mean": global_mean,
         "global_med": global_med,
         "cutoff_date": str(cutoff_date.date()),
+        "val_days": int(val_days),
     }
     return X_train, y_train_log, X_val, y_val_actual, artifacts

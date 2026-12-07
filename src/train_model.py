@@ -2,29 +2,46 @@
 Phase 3: Model Training, Benchmarking & MLflow Tracking
 Trains Ridge Regression, Decision Tree, Random Forest, and LightGBM,
 logs all runs to MLflow, and saves the best model to models/best_model.pkl.
+
+The saved bundle carries everything needed to reproduce the model's features:
+feature_cols, the log-target flag, and the training-split artifacts
+(competition-distance median, store-level sales statistics, global fallbacks).
+Nothing downstream has to guess how the model was built.
+
+Usage:
+    python -m src.train_model [--db PATH] [--model-dir PATH] [--docs-dir PATH] [--val-days 42]
 """
 
+import argparse
+import sys
 import time
-import joblib
+from datetime import datetime, timezone
 from pathlib import Path
-import pandas as pd
+
+import joblib
 import mlflow
 import mlflow.sklearn
-from sklearn.compose import ColumnTransformer
-from sklearn.preprocessing import OneHotEncoder, StandardScaler, OrdinalEncoder
-from sklearn.pipeline import Pipeline
-from sklearn.linear_model import Ridge
-from sklearn.tree import DecisionTreeRegressor
-from sklearn.ensemble import RandomForestRegressor
+import pandas as pd
 from lightgbm import LGBMRegressor
-
-from data_preprocessing import NUM_FEATURES, CAT_FEATURES, prepare_train_val_split
-from evaluate import compute_metrics
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import Ridge
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
+from sklearn.tree import DecisionTreeRegressor
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "data" / "processed" / "retail_sales.db"
-MODEL_DIR = BASE_DIR / "models"
-DOCS_DIR = BASE_DIR / "docs"
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from src.data_preprocessing import CAT_FEATURES, FEATURE_COLS, NUM_FEATURES, prepare_train_val_split
+from src.evaluate import compute_metrics
+
+DEFAULT_DB = BASE_DIR / "data" / "processed" / "retail_sales.db"
+DEFAULT_MODEL_DIR = BASE_DIR / "models"
+DEFAULT_DOCS_DIR = BASE_DIR / "docs"
+
+LOG_TARGET = True  # models are trained on log1p(sales); predictions are expm1'd back
 
 
 def df_to_markdown_table(df: pd.DataFrame) -> str:
@@ -72,12 +89,25 @@ def build_models() -> dict[str, Pipeline]:
     }
 
 
-def main():
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    DOCS_DIR.mkdir(parents=True, exist_ok=True)
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Train and benchmark the retail sales models.")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="SQLite database built by sql/02_ingest_data.py")
+    parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR, help="Where best_model.pkl is written")
+    parser.add_argument("--docs-dir", type=Path, default=DEFAULT_DOCS_DIR, help="Where the benchmark report is written")
+    parser.add_argument("--val-days", type=int, default=42, help="Length of the held-out validation window in days")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if not args.db.exists():
+        raise SystemExit(f"Database not found: {args.db}\nRun `python sql/02_ingest_data.py` first.")
+
+    args.model_dir.mkdir(parents=True, exist_ok=True)
+    args.docs_dir.mkdir(parents=True, exist_ok=True)
 
     print("[1/3] Preparing train/validation split from SQLite DB...")
-    X_train, y_train_log, X_val, y_val_actual, artifacts = prepare_train_val_split(DB_PATH, val_days=42)
+    X_train, y_train_log, X_val, y_val_actual, artifacts = prepare_train_val_split(args.db, val_days=args.val_days)
     print(f"      Train rows: {len(X_train):,} | Val rows: {len(X_val):,} (Cutoff: {artifacts['cutoff_date']})")
 
     mlflow.set_experiment("Retail_Sales_Forecasting")
@@ -99,6 +129,7 @@ def main():
             metrics = compute_metrics(y_val_actual, preds_log)
             mlflow.log_param("model_type", name)
             mlflow.log_param("val_cutoff_date", artifacts["cutoff_date"])
+            mlflow.log_param("log_target", LOG_TARGET)
             mlflow.log_metrics({**metrics, "train_time_sec": elapsed})
             mlflow.sklearn.log_model(pipe, name="model", serialization_format="cloudpickle")
 
@@ -115,24 +146,30 @@ def main():
     print("\n=== Model Benchmark Summary ===")
     print(res_df.to_string(index=False))
 
-    # Save best model & preprocessing artifacts
-    print(f"\n[3/3] Saving best model ({best_model_name}) to models/best_model.pkl...")
-    joblib.dump(
-        {"model": best_pipeline, "artifacts": artifacts, "model_name": best_model_name},
-        MODEL_DIR / "best_model.pkl"
-    )
+    model_path = args.model_dir / "best_model.pkl"
+    print(f"\n[3/3] Saving best model ({best_model_name}) to {model_path}...")
+    bundle = {
+        "model": best_pipeline,
+        "model_name": best_model_name,
+        "feature_cols": list(FEATURE_COLS),
+        "log_target": LOG_TARGET,
+        "artifacts": artifacts,
+        "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    joblib.dump(bundle, model_path)
 
-    # Save markdown benchmark report for docs/
-    report_path = DOCS_DIR / "Model_Benchmark_Report.md"
+    report_path = args.docs_dir / "Model_Benchmark_Report.md"
     report_path.write_text(
         "# Phase 3: Model Evaluation & Benchmarking Report\n\n"
-        f"- **Validation Split:** Last 6 weeks (Cutoff: `{artifacts['cutoff_date']}`)\n"
-        f"- **Best Model:** `{best_model_name}` (RMSE = `{best_rmse:.2f}`)\n\n"
+        f"- **Validation Split:** Last {args.val_days} days (Cutoff: `{artifacts['cutoff_date']}`)\n"
+        f"- **Best Model:** `{best_model_name}` (RMSE = `{best_rmse:.2f}`)\n"
+        f"- **Target Transform:** log1p(sales), predictions returned with expm1\n\n"
         + df_to_markdown_table(res_df)
         + "\n",
         encoding="utf-8",
     )
     print(f"Saved benchmark report to {report_path}")
+    print("Bundle keys: model, model_name, feature_cols, log_target, artifacts")
 
 
 if __name__ == "__main__":
