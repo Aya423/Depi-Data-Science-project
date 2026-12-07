@@ -234,8 +234,10 @@ def fit_with_autolog(pipe, X, y):
     Autolog stays off during the search so the hundreds of CV fits do not flood the run
     with conflicting parameters; it records the final refit instead.
     """
-    mlflow.sklearn.autolog(log_models=False, silent=True)
-    mlflow.lightgbm.autolog(log_models=False, silent=True)
+    # log_datasets=False: MLflow's dataset schema inference walks every cell of the
+    # training frame and is pathologically slow on hundreds of thousands of rows.
+    mlflow.sklearn.autolog(log_models=False, log_datasets=False, silent=True)
+    mlflow.lightgbm.autolog(log_models=False, log_datasets=False, silent=True)
     try:
         pipe.fit(X, y)
     finally:
