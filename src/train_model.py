@@ -102,6 +102,15 @@ def build_pipeline(name: str, params: dict | None = None) -> Pipeline:
 MODEL_NAMES = ["Ridge_Regression", "Decision_Tree", "Random_Forest", "LightGBM"]
 
 
+def trials_for(name: str, args) -> int:
+    """Trials for one family: --rf-trials can keep the Random Forest search cheap."""
+    if args.no_tune:
+        return 0
+    if name == "Random_Forest" and args.rf_trials is not None:
+        return args.rf_trials
+    return args.trials
+
+
 def clamp_for_refit(name: str, params: dict) -> tuple[dict, list[str]]:
     """Keep search-derived parameters inside bounds that stay affordable on the full window.
 
@@ -333,6 +342,11 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-train-rows", type=int, default=0,
                         help="Refit on the most recent N training rows only (0 = all). For quick checks.")
+    parser.add_argument("--clamp", choices=["safe", "none"], default="safe",
+                        help="Refit parameter clamps: 'safe' (default, bounded cost) or 'none' (full capacity)")
+    parser.add_argument("--no-clamp", action="store_true", help="Alias for --clamp none")
+    parser.add_argument("--rf-trials", type=int, default=None,
+                        help="Trials for Random Forest only; the other families use --trials")
     parser.add_argument("--no-autolog", action="store_true",
                         help="Skip MLflow autologging of the final refit (explicit logging still happens)")
     parser.add_argument("--fast", action="store_true",
@@ -344,6 +358,9 @@ def main(argv=None):
     args = parse_args(argv)
     if not args.db.exists():
         raise SystemExit(f"Database not found: {args.db}\nRun `python sql/02_ingest_data.py` first.")
+
+    if args.no_clamp:
+        args.clamp = "none"
 
     if args.fast:
         args.trials = min(args.trials, 2)
@@ -387,9 +404,11 @@ def main(argv=None):
     tune_folds = list(TimeSeriesSplit(n_splits=args.cv_splits).split(X_tune))
     trials = 0 if args.no_tune else args.trials
     search_library = "optuna" if HAS_OPTUNA else "randomized_searchcv"
+    per_family = ", ".join(f"{name.split('_')[0]}={trials_for(name, args)}" for name in MODEL_NAMES)
     search_note = (
-        ("no search (default configurations)" if trials == 0 else f"{search_library}, {trials} trials per family")
-        + f" scored with TimeSeriesSplit({args.cv_splits}) RMSE on a {tune_note}"
+        ("no search (default configurations)" if not any(trials_for(n, args) for n in MODEL_NAMES)
+         else f"{search_library} trials ({per_family})")
+        + f" scored with TimeSeriesSplit({args.cv_splits}) RMSE on a {tune_note}; refit clamps: {args.clamp}"
     )
 
     mlflow.set_experiment("Retail_Sales_Forecasting")
@@ -414,27 +433,36 @@ def main(argv=None):
         for name in MODEL_NAMES:
             with mlflow.start_run(run_name=name, nested=True) as child_run:
                 t0 = time.perf_counter()
-                if trials:
-                    print(f"\n      [{name}] searching: {trials} trials x {args.cv_splits} folds "
+                model_trials = trials_for(name, args)
+                if model_trials:
+                    print(f"\n      [{name}] searching: {model_trials} trials x {args.cv_splits} folds "
                           f"on {len(X_tune):,} rows", flush=True)
                 else:
                     print(f"\n      [{name}] no search, default configuration", flush=True)
 
                 params, cv_rmse, library, note = tune_model(
-                    name, X_tune, y_tune_log, y_tune_actual, tune_folds, trials, args.seed
+                    name, X_tune, y_tune_log, y_tune_actual, tune_folds, model_trials, args.seed
                 )
-                params, clamp_notes = clamp_for_refit(name, params)
+                if args.clamp == "safe":
+                    params, clamp_notes = clamp_for_refit(name, params)
+                else:
+                    clamp_notes = []
                 if clamp_notes:
                     print(f"          refit clamps applied: {', '.join(clamp_notes)}", flush=True)
-                if trials:
+                elif args.clamp == "none":
+                    print("          refit clamps off: using the search parameters as-is", flush=True)
+                if model_trials:
                     print(f"          best cv_rmse={cv_rmse:,.2f}", flush=True)
+                if args.clamp == "none" and name == "Random_Forest" and (params.get("model__n_estimators") or 0) > 150:
+                    print("          note: a full-size Random Forest refit can take several minutes", flush=True)
                 # Tuned params are logged before the fit: autolog then records the same
                 # values, and MLflow refuses to change a param once it is set.
                 # Prefixed keys: autolog also records the pipeline's own params during fits,
                 # and MLflow refuses to change a param value once it is logged.
                 mlflow.log_params({f"tuned_{k}": v for k, v in params.items()}
                                   | {"search": library, "search_note": note,
-                                     "refit_rows": len(X_fit), "refit_clamps": "; ".join(clamp_notes) or "none"})
+                                     "refit_rows": len(X_fit), "refit_clamp_mode": args.clamp,
+                                     "refit_clamps": "; ".join(clamp_notes) or "none"})
                 print(f"          refitting on {len(X_fit):,} rows...", flush=True)
                 pipe = build_pipeline(name, params)
                 refit_started = time.perf_counter()
