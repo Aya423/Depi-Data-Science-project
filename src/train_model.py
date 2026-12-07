@@ -83,9 +83,15 @@ def build_pipeline(name: str, params: dict | None = None) -> Pipeline:
     elif name == "Decision_Tree":
         pipe = Pipeline([("prep", tree_prep), ("model", DecisionTreeRegressor(random_state=42))])
     elif name == "Random_Forest":
-        pipe = Pipeline([("prep", tree_prep), ("model", RandomForestRegressor(n_jobs=-1, random_state=42))])
+        # Defaults are bounded on purpose: unbounded depth/tree count on ~800k rows is what
+        # makes a full refit run for an hour.
+        pipe = Pipeline([("prep", tree_prep), ("model", RandomForestRegressor(
+            n_estimators=100, max_depth=20, min_samples_leaf=10, max_samples=0.6,
+            n_jobs=-1, random_state=42))])
     elif name == "LightGBM":
-        pipe = Pipeline([("prep", tree_prep), ("model", LGBMRegressor(random_state=42, n_jobs=-1, verbose=-1))])
+        pipe = Pipeline([("prep", tree_prep), ("model", LGBMRegressor(
+            n_estimators=600, learning_rate=0.08, num_leaves=63,
+            subsample=0.8, colsample_bytree=0.8, n_jobs=-1, random_state=42, verbose=-1))])
     else:
         raise ValueError(f"Unknown model: {name}")
     if params:
@@ -94,6 +100,42 @@ def build_pipeline(name: str, params: dict | None = None) -> Pipeline:
 
 
 MODEL_NAMES = ["Ridge_Regression", "Decision_Tree", "Random_Forest", "LightGBM"]
+
+
+def clamp_for_refit(name: str, params: dict) -> tuple[dict, list[str]]:
+    """Keep search-derived parameters inside bounds that stay affordable on the full window.
+
+    The search runs on a subsample, so a 300-tree / depth-30 Random Forest looks cheap there
+    and then takes tens of minutes to refit on 800k rows. The clamps are logged, never silent.
+    """
+    p = dict(params)
+    notes: list[str] = []
+
+    def cap(key: str, limit) -> None:
+        full = f"model__{key}"
+        if p.get(full) is not None and p[full] > limit:
+            notes.append(f"{key} {p[full]} -> {limit}")
+            p[full] = limit
+
+    def floor(key: str, limit) -> None:
+        full = f"model__{key}"
+        if p.get(full) is not None and p[full] < limit:
+            notes.append(f"{key} {p[full]} -> {limit}")
+            p[full] = limit
+
+    if name == "Random_Forest":
+        cap("n_estimators", 150)
+        cap("max_depth", 22)
+        floor("min_samples_leaf", 10)
+        if p.get("model__max_samples") is None or p.get("model__max_samples", 0) > 0.6:
+            notes.append(f"max_samples {p.get('model__max_samples')} -> 0.6")
+            p["model__max_samples"] = 0.6
+    elif name == "LightGBM":
+        cap("n_estimators", 800)
+        cap("num_leaves", 63)
+    elif name == "Decision_Tree":
+        cap("max_depth", 22)
+    return p, notes
 
 
 def suggest_params(name: str, trial) -> dict:
@@ -155,17 +197,24 @@ def cross_validated_rmse(name: str, params: dict, folds, X, y_log, y_true) -> fl
     return float(np.mean(scores))
 
 
-def tune_model(name, X, y_log, y_true, folds, trials, seed):
+def tune_model(name, X, y_log, y_true, folds, trials, seed, progress: bool = True):
     """Search hyperparameters. Returns (best_params, cv_rmse, search_library, space_note)."""
     if trials <= 0:
         return {}, float("nan"), "defaults", "no search"
 
     if HAS_OPTUNA:
+        started = time.perf_counter()
+
         def objective(trial):
             return cross_validated_rmse(name, suggest_params(name, trial), folds, X, y_log, y_true)
 
+        def report(study, trial):
+            if progress:
+                print(f"          trial {trial.number + 1}/{trials}: cv_rmse={trial.value:,.2f} "
+                      f"({time.perf_counter() - started:.0f}s)", flush=True)
+
         study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed))
-        study.optimize(objective, n_trials=trials)
+        study.optimize(objective, n_trials=trials, callbacks=[report])
         best_params = {f"model__{key}": value for key, value in study.best_params.items()}
         return best_params, float(study.best_value), "optuna", f"TPE, {trials} trials"
 
@@ -178,6 +227,7 @@ def tune_model(name, X, y_log, y_true, folds, trials, seed):
         random_state=seed,
         n_jobs=-1,
         refit=False,
+        verbose=1 if progress else 0,
     )
     search.fit(X, y_log)
     return dict(search.best_params_), float(-search.best_score_), "randomized_searchcv", f"{trials} samples (log-scale RMSE)"
@@ -228,16 +278,27 @@ def write_report(path: Path, args, cutoff: str, results: pd.DataFrame, best_row:
 
 
 # --------------------------------------------------------------------------- CLI
-def fit_with_autolog(pipe, X, y):
+def fit_with_autolog(pipe, X, y, enabled: bool = True):
     """Fit with MLflow autologging on, then switch autolog back off.
 
     Autolog stays off during the search so the hundreds of CV fits do not flood the run
     with conflicting parameters; it records the final refit instead.
+
+    log_datasets must stay False: MLflow's default dataset logging digests the whole
+    training frame on every fit, which took over 90 seconds on 150k rows and is the main
+    reason a full 800k-row run appears to hang.
     """
-    # log_datasets=False: MLflow's dataset schema inference walks every cell of the
-    # training frame and is pathologically slow on hundreds of thousands of rows.
-    mlflow.sklearn.autolog(log_models=False, log_datasets=False, silent=True)
-    mlflow.lightgbm.autolog(log_models=False, log_datasets=False, silent=True)
+    if not enabled:
+        return pipe.fit(X, y)
+    autolog_kwargs = dict(
+        log_models=False,
+        log_datasets=False,
+        log_input_examples=False,
+        log_model_signatures=False,
+        silent=True,
+    )
+    mlflow.sklearn.autolog(**autolog_kwargs)
+    mlflow.lightgbm.autolog(**autolog_kwargs)
     try:
         pipe.fit(X, y)
     finally:
@@ -270,6 +331,12 @@ def parse_args(argv=None):
     parser.add_argument("--no-register", action="store_true", help="Skip MLflow Model Registry registration")
     parser.add_argument("--no-tune", action="store_true", help="Skip the search and train the default configurations")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-train-rows", type=int, default=0,
+                        help="Refit on the most recent N training rows only (0 = all). For quick checks.")
+    parser.add_argument("--no-autolog", action="store_true",
+                        help="Skip MLflow autologging of the final refit (explicit logging still happens)")
+    parser.add_argument("--fast", action="store_true",
+                        help="Quick end-to-end check: 2 trials, 2 CV folds, 20k tuning rows, 150k refit rows")
     return parser.parse_args(argv)
 
 
@@ -278,6 +345,13 @@ def main(argv=None):
     if not args.db.exists():
         raise SystemExit(f"Database not found: {args.db}\nRun `python sql/02_ingest_data.py` first.")
 
+    if args.fast:
+        args.trials = min(args.trials, 2)
+        args.cv_splits = min(args.cv_splits, 2)
+        args.tune_sample_rows = min(args.tune_sample_rows or 20_000, 20_000)
+        args.max_train_rows = args.max_train_rows or 150_000
+        print("[fast] 2 trials, 2 CV folds, 20k tuning rows, refit capped at 150k rows", flush=True)
+
     args.model_dir.mkdir(parents=True, exist_ok=True)
     args.docs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -285,10 +359,18 @@ def main(argv=None):
     if tracking_uri:
         mlflow.set_tracking_uri(tracking_uri)
 
-    print("[1/4] Preparing train/validation split from SQLite DB...")
+    print("[1/4] Preparing train/validation split from SQLite DB...", flush=True)
     X_train, y_train_log, X_val, y_val_actual, artifacts = prepare_train_val_split(args.db, val_days=args.val_days)
     y_train_actual = np.expm1(y_train_log)
-    print(f"      Train rows: {len(X_train):,} | Val rows: {len(X_val):,} (Cutoff: {artifacts['cutoff_date']})")
+    print(f"      Train rows: {len(X_train):,} | Val rows: {len(X_val):,} (Cutoff: {artifacts['cutoff_date']})", flush=True)
+
+    # The refit runs on the whole training window unless it is capped (--max-train-rows).
+    if args.max_train_rows and args.max_train_rows < len(X_train):
+        X_fit = X_train.iloc[-args.max_train_rows:]
+        y_fit_log = y_train_log[-args.max_train_rows:]
+        print(f"      Refit rows capped at {len(X_fit):,} (most recent)", flush=True)
+    else:
+        X_fit, y_fit_log = X_train, y_train_log
 
     # Chronological folds over the training window; the held-out window is never touched.
     if args.tune_sample_rows and args.tune_sample_rows < len(X_train):
@@ -317,7 +399,7 @@ def main(argv=None):
     results = []
     best = {"rmse": float("inf"), "name": None, "pipe": None, "run_id": None, "params": {}, "cv": float("nan")}
 
-    print(f"[2/4] Tuning & training ({search_note})...")
+    print(f"[2/4] Tuning & training ({search_note})...", flush=True)
     with mlflow.start_run(run_name=f"tuning_{stamp}") as parent_run:
         mlflow.log_params({
             "val_days": args.val_days,
@@ -332,17 +414,32 @@ def main(argv=None):
         for name in MODEL_NAMES:
             with mlflow.start_run(run_name=name, nested=True) as child_run:
                 t0 = time.perf_counter()
+                if trials:
+                    print(f"\n      [{name}] searching: {trials} trials x {args.cv_splits} folds "
+                          f"on {len(X_tune):,} rows", flush=True)
+                else:
+                    print(f"\n      [{name}] no search, default configuration", flush=True)
+
                 params, cv_rmse, library, note = tune_model(
                     name, X_tune, y_tune_log, y_tune_actual, tune_folds, trials, args.seed
                 )
+                params, clamp_notes = clamp_for_refit(name, params)
+                if clamp_notes:
+                    print(f"          refit clamps applied: {', '.join(clamp_notes)}", flush=True)
+                if trials:
+                    print(f"          best cv_rmse={cv_rmse:,.2f}", flush=True)
                 # Tuned params are logged before the fit: autolog then records the same
                 # values, and MLflow refuses to change a param once it is set.
                 # Prefixed keys: autolog also records the pipeline's own params during fits,
                 # and MLflow refuses to change a param value once it is logged.
                 mlflow.log_params({f"tuned_{k}": v for k, v in params.items()}
-                                  | {"search": library, "search_note": note})
+                                  | {"search": library, "search_note": note,
+                                     "refit_rows": len(X_fit), "refit_clamps": "; ".join(clamp_notes) or "none"})
+                print(f"          refitting on {len(X_fit):,} rows...", flush=True)
                 pipe = build_pipeline(name, params)
-                fit_with_autolog(pipe, X_train, y_train_log)
+                refit_started = time.perf_counter()
+                fit_with_autolog(pipe, X_fit, y_fit_log, enabled=not args.no_autolog)
+                print(f"          refit done in {time.perf_counter() - refit_started:.1f}s", flush=True)
                 preds_log = pipe.predict(X_val)
                 elapsed = round(time.perf_counter() - t0, 2)
 
@@ -353,7 +450,7 @@ def main(argv=None):
 
                 results.append({"Model": name, **metrics, "Train_Time_s": elapsed})
                 print(f"      {name:18s} | cv_rmse={cv_rmse:8.2f} | test RMSE={metrics['RMSE']:7.2f} | "
-                      f"R2={metrics['R2']:.4f} | RMSPE={metrics['RMSPE']:.4f} | {elapsed}s")
+                      f"R2={metrics['R2']:.4f} | RMSPE={metrics['RMSPE']:.4f} | {elapsed}s", flush=True)
 
                 if metrics["RMSE"] < best["rmse"]:
                     best.update({"rmse": metrics["RMSE"], "name": name, "pipe": pipe,
@@ -361,7 +458,7 @@ def main(argv=None):
 
         results_df = pd.DataFrame(results).sort_values("RMSE")
 
-        print("[3/4] Scoring naive baselines on the same held-out window...")
+        print("[3/4] Scoring naive baselines on the same held-out window...", flush=True)
         baseline_rows = score_baselines(args.db, pd.Timestamp(artifacts["cutoff_date"]),
                                         compute_metrics_from_predictions)
         baselines_df = pd.DataFrame(baseline_rows)
@@ -372,7 +469,7 @@ def main(argv=None):
         mlflow.log_metric("best_test_rmse", best["rmse"])
         mlflow.set_tag("best_model", best["name"])
 
-        print("[4/4] Saving the best model bundle, report and registry entry...")
+        print("[4/4] Saving the best model bundle, report and registry entry...", flush=True)
         model_path = args.model_dir / "best_model.pkl"
         bundle = {
             "model": best["pipe"],

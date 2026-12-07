@@ -73,15 +73,26 @@ python sql/02_ingest_data.py --raw-dir X --db Y    # explicit paths
 
 ```bash
 python -m src.train_model                 # Optuna search, 8 trials per family, registers @champion
+python -m src.train_model --fast          # quick check: 2 trials, 20k tuning rows, refit capped at 150k
 python -m src.train_model --no-tune       # skip the search, train the default configurations
 python -m src.train_model --trials 20     # deeper search
+python -m src.train_model --max-train-rows 300000   # cap the refit size
 python -m src.evaluate                    # re-score the saved model on the held-out window
 python -m src.predict                     # writes data/processed/submission.csv (Id, Sales)
 ```
 
 `train_model` writes `models/best_model.pkl`, `docs/Model_Benchmark_Report.md`, an MLflow
 parent run with one child run per model family, and the `retail_sales_best@champion`
-registry entry.
+registry entry. It prints a line per search trial, the clamps applied before the refit, and
+how long each refit took.
+
+**Runtime.** The search runs on `--tune-sample-rows` rows (default 200k), the refit runs on
+the whole training window. Search-derived parameters are clamped before the refit
+(Random Forest <=150 trees, depth <=22, max_samples <=0.6; LightGBM <=800 trees, <=63 leaves;
+Decision Tree depth <=22) so one unlucky trial cannot turn the refit into an hour-long job.
+On the full ~800k-row training set expect roughly 10-15 minutes; `--fast` finishes in about
+a minute. MLflow autologging runs with `log_datasets=False`, because its default dataset
+digesting alone took over 90 seconds per fit at 150k rows.
 
 ### 5. Phase 4 — dashboards
 
