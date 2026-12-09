@@ -247,18 +247,18 @@ with tab1:
             trend_df = dff.groupby("Date", as_index=False)["TotalSales"].sum()
             fig_daily = px.line(trend_df, x="Date", y="TotalSales", title="Daily Network Revenue Trend")
             fig_daily.update_traces(line_color="#1f77b4")
-            st.plotly_chart(style_light_fig(fig_daily), width="stretch")
+            st.plotly_chart(style_light_fig(fig_daily), use_container_width=True)
 
     with c_right:
         with st.container(border=True):
             type_share = dff.groupby("StoreType", as_index=False)["TotalSales"].sum()
             fig_pie = px.pie(type_share, names="StoreType", values="TotalSales", title="Revenue Share by Store Type", hole=0.45)
-            st.plotly_chart(style_light_fig(fig_pie), width="stretch")
+            st.plotly_chart(style_light_fig(fig_pie), use_container_width=True)
 
     with st.container(border=True):
         m_df = monthly_sales[monthly_sales["StoreType"].isin(selected_types or store_types)]
         fig_monthly = px.bar(m_df, x="YearMonth", y="TotalSales", color="StoreType", title="Monthly Revenue Breakdown by Store Type")
-        st.plotly_chart(style_light_fig(fig_monthly), width="stretch")
+        st.plotly_chart(style_light_fig(fig_monthly), use_container_width=True)
 
 # TAB 2: STORES
 with tab2:
@@ -275,12 +275,12 @@ with tab2:
     with g1:
         with st.container(border=True):
             fig_top = px.bar(top10, x="AvgDailySales", y=top10["Store"].astype(str), orientation="h", color="StoreType", title="Top 10 Stores (Avg Daily Sales)", labels={"y": "Store ID"})
-            st.plotly_chart(style_light_fig(fig_top), width="stretch")
+            st.plotly_chart(style_light_fig(fig_top), use_container_width=True)
 
     with g2:
         with st.container(border=True):
             fig_bot = px.bar(bot10, x="AvgDailySales", y=bot10["Store"].astype(str), orientation="h", color="StoreType", title="Bottom 10 Stores (Avg Daily Sales)", labels={"y": "Store ID"})
-            st.plotly_chart(style_light_fig(fig_bot), width="stretch")
+            st.plotly_chart(style_light_fig(fig_bot), use_container_width=True)
 
     with st.container(border=True):
         fig_scatter = px.scatter(
@@ -292,11 +292,11 @@ with tab2:
             hover_data=["Store", "Assortment"],
             title="Avg Daily Sales vs. Competition Distance",
         )
-        st.plotly_chart(style_light_fig(fig_scatter), width="stretch")
+        st.plotly_chart(style_light_fig(fig_scatter), use_container_width=True)
 
     with st.container(border=True):
         st.markdown("#### Store Performance Directory")
-        st.dataframe(s_df.round(2), width="stretch", hide_index=True)
+        st.dataframe(s_df.round(2), use_container_width=True, hide_index=True)
 
 # TAB 3: PROMO & SEASONALITY
 with tab3:
@@ -312,12 +312,12 @@ with tab3:
     with p1:
         with st.container(border=True):
             fig_promo = px.bar(p_df, x="StoreType", y="AvgSales", color="PromoLabel", barmode="group", title="Promotional Lift by Store Type (Avg Daily Sales)")
-            st.plotly_chart(style_light_fig(fig_promo), width="stretch")
+            st.plotly_chart(style_light_fig(fig_promo), use_container_width=True)
 
     with p2:
         with st.container(border=True):
             fig_dow = px.bar(d_df, x="DayName", y="AvgSales", color="PromoLabel", barmode="group", title="Average Sales by Day of Week & Promo")
-            st.plotly_chart(style_light_fig(fig_dow), width="stretch")
+            st.plotly_chart(style_light_fig(fig_dow), use_container_width=True)
 
     p3, p4 = st.columns(2)
     with p3:
@@ -325,12 +325,12 @@ with tab3:
             hm_pivot = heatmap_stats.pivot(index="Month", columns="DayOfWeek", values="AvgSales")
             hm_pivot.columns = [dow_map.get(c, c) for c in hm_pivot.columns]
             fig_hm = px.imshow(hm_pivot, labels=dict(x="Day of Week", y="Month", color="Avg Sales"), title="Seasonality Heatmap (Month vs. Day of Week)", color_continuous_scale="Blues", aspect="auto")
-            st.plotly_chart(style_light_fig(fig_hm), width="stretch")
+            st.plotly_chart(style_light_fig(fig_hm), use_container_width=True)
 
     with p4:
         with st.container(border=True):
             fig_hol = px.bar(holiday_stats, x="StateHolidayClean", y="AvgSales", color="StateHolidayClean", title="Average Sales on Open Holiday Days")
-            st.plotly_chart(style_light_fig(fig_hol), width="stretch")
+            st.plotly_chart(style_light_fig(fig_hol), use_container_width=True)
 
 # TAB 4: FORECAST
 with tab4:
@@ -359,7 +359,7 @@ with tab4:
             fig_comp.add_trace(go.Scatter(x=agg_val["Date"], y=agg_val["Sales"], mode="lines", name="Actual Sales", line=dict(color="#1f77b4", width=2)))
             fig_comp.add_trace(go.Scatter(x=agg_val["Date"], y=agg_val["PredictedSales"], mode="lines", name="Predicted Sales", line=dict(color="#ff7f0e", width=2, dash="dash")))
             fig_comp.update_layout(title=f"Validation: Actual vs. Predicted Sales ({title_suffix})", hovermode="x unified")
-            st.plotly_chart(style_light_fig(fig_comp), width="stretch")
+            st.plotly_chart(style_light_fig(fig_comp), use_container_width=True)
 
         if not test_predictions.empty:
             with st.container(border=True):
@@ -369,11 +369,11 @@ with tab4:
                 agg_test = tdf.groupby("Date", as_index=False)["PredictedSales"].sum()
                 fig_future = px.line(agg_test, x="Date", y="PredictedSales", title=f"Future Demand Forecast ({title_suffix})")
                 fig_future.update_traces(line_color="#2ca02c")
-                st.plotly_chart(style_light_fig(fig_future), width="stretch")
+                st.plotly_chart(style_light_fig(fig_future), use_container_width=True)
 
         with st.container(border=True):
             fig_res = px.histogram(vdf[vdf["Open"] == 1], x="Residual", nbins=50, title=f"Prediction Residuals Distribution ({title_suffix})")
-            st.plotly_chart(style_light_fig(fig_res), width="stretch")
+            st.plotly_chart(style_light_fig(fig_res), use_container_width=True)
 
 # TAB 5: MODEL PERFORMANCE
 with tab5:
@@ -387,12 +387,12 @@ with tab5:
     with bm1:
         with st.container(border=True):
             st.markdown("#### Model Benchmark Comparison")
-            st.dataframe(benchmark_df, width="stretch", hide_index=True)
+            st.dataframe(benchmark_df, use_container_width=True, hide_index=True)
 
     with bm2:
         with st.container(border=True):
             if not feature_importance.empty:
                 fig_fi = px.bar(feature_importance.sort_values("Importance"), x="Importance", y="Feature", orientation="h", title="Top 15 Most Important Features")
-                st.plotly_chart(style_light_fig(fig_fi), width="stretch")
+                st.plotly_chart(style_light_fig(fig_fi), use_container_width=True)
             else:
                 st.info("Feature Importance Not Available for This Model Type")
