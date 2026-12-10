@@ -47,22 +47,21 @@ This model produces one forecast per store per day, six weeks ahead, from data t
 
 | Run | MAE | RMSE | R2 | RMSPE |
 | --- | --- | --- | --- | --- |
-| Benchmark run (in `docs/Model_Benchmark_Report.md`) | 648.29 | 940.66 | 0.9052 | 0.1343 |
-| Final tuned run (8 trials, clamps applied) | not logged | 992.85 | 0.8944 | 0.1425 |
+| Final tuned run (Optuna search, refit clamps off) | 662.27 | 961.23 | 0.9010 | 0.1356 |
 
-The second run is slightly worse because the refit was clamped for runtime (LightGBM `n_estimators` 1000 to 800, `num_leaves` 73 to 63). It is a speed trade-off, not a change in method, and both runs clear the project targets (R2 above 0.80, at least 10% better than the naive baseline).
+This is one run reported in three places, and the three now agree: the table in `docs/Model_Benchmark_Report.md`, the model registered as `retail_sales_best` v3 (`@champion`), and the committed `dashboard/dashboard_cache.pkl`. An earlier run with runtime clamps applied is still in the MLflow registry as v2 and is superseded by v3, so any number quoted in the presentation should come from v3. The final run clears the project targets (R2 above 0.80, at least 10% better than the naive baseline) with room to spare.
 
-**The error in money terms.** An RMSE of 992.85 on an average open store-day of 6,956 is roughly 14% of the day's sales. The RMSPE of 0.1425 states the same error as a percentage (root mean square, so the biggest misses count for more than a plain average would). The average absolute miss on the benchmark run was 648 per store-day, about 9% of an average day. In practice: for a store that sells 7,000 on a Tuesday, the forecast will usually land within about 650 to 1,000. Chain-wide totals are more accurate than that, because over-forecasts and under-forecasts on different stores partly cancel, but that aggregate has not been measured here and should not be assumed.
+**The error in money terms.** An RMSE of 961.23 on an average open store-day of 6,956 is roughly 14% of the day's sales. The RMSPE of 0.1356 states the same error as a percentage (root mean square, so the biggest misses count for more than a plain average would). The average absolute miss was 662 per store-day, about 9.5% of an average day. In practice: for a store that sells 7,000 on a Tuesday, the forecast will usually land within about 660 to 960. Chain-wide totals are more accurate than that, because over-forecasts and under-forecasts on different stores partly cancel, but that aggregate has not been measured here and should not be assumed.
 
 **A forecast that beats the simple rules it replaces.** On the same held-out rows:
 
 | Forecast | RMSE | MAE |
 | --- | --- | --- |
-| LightGBM | 992.85 | not logged |
+| LightGBM | 961.23 | 662.27 |
 | Naive (last known value per store) | 2,065.94 | 1,625.69 |
 | Seasonal naive (same weekday last week) | 2,830.13 | 2,191.87 |
 
-That is 51.9% lower RMSE than the naive forecast. **Caveat:** the 51.9% figure and the two baseline rows come from the training run log on 8 December, not from a file stored in the repository. The committed `docs/Model_Benchmark_Report.md` predates the baseline section. Re-running `python -m src.train_model` rewrites that report with the baseline table and the improvement line, which turns the claim into something a reviewer can check in the repo.
+That is 53.5% lower RMSE than the naive forecast, and 66.0% lower than the seasonal naive. The gap holds on MAE too: 59.3% lower than naive and 69.8% lower than seasonal naive. Both baseline rows and both improvement lines are in the committed `docs/Model_Benchmark_Report.md`, so a reviewer can check them in the repo.
 
 ## 4. Recommendations
 
@@ -77,7 +76,7 @@ That is 51.9% lower RMSE than the naive forecast. **Caveat:** the 51.9% figure a
 | 7 | Manage the bottom decile of stores as a separate group | 112 stores under 3,301,674 total sales produce 5.4% of revenue | Use the per-store forecast to see their daily contribution, and review format, assortment and opening hours before any closure decision |
 | 8 | Do not read Promo2 as a performance lever | 5,530 against 6,328 on non-promo days, driven by which stores enrol | Keep Promo2 as a segmentation flag in planning, and do not use it to justify or defend promotion spend |
 | 9 | Treat a near competitor as a demand signal when choosing sites | Stores with a competitor within 500m average 7,611, the highest band | Weigh footfall and density in site selection instead of penalising proximity |
-| 10 | Put the forecast in front of the weekly review | R2 0.89 to 0.91 on a held-out 42-day window, 51.9% better than naive | Refresh the forecast weekly, review the largest forecast-versus-actual gaps by store, and feed the gap back to the store manager |
+| 10 | Put the forecast in front of the weekly review | R2 0.90 on a held-out 42-day window, 53.5% better than naive | Refresh the forecast weekly, review the largest forecast-versus-actual gaps by store, and feed the gap back to the store manager |
 
 ## 5. Limitations and what would improve it next
 
@@ -87,6 +86,6 @@ That is 51.9% lower RMSE than the naive forecast. **Caveat:** the 51.9% figure a
 - **No lag features.** The feature set uses store-level averages and medians, not the last days' sales, so the model cannot react to a recent spike or dip. Adding lag and rolling features with the same time-based split would likely improve the short horizon most.
 - **Coverage gaps.** 180 stores are missing from July to December 2014, 31.8% of rows lack competition fields and 49.9% lack Promo2 fields. The forecast period covers 856 stores.
 - **Error varies by store size.** RMSPE punishes small stores, and the reported figure is one number for the whole chain. A per-store error report would show where the forecast can be trusted and where a manager's judgement should override it.
-- **The repository's `data/processed/submission.csv` is generated from the bundled sample.** Run `python -m src.predict` on the real data before submitting anything.
-- **The committed dashboard cache predates the final model.** Its own validation RMSPE is 0.544, not the 0.14 in the benchmark, so its Demand Forecast tab is not evidence of accuracy. Re-run `python dashboard/build_cache.py` after the final training run before presenting the dashboard.
+- **The committed `data/processed/submission.csv` comes from the final model on the real data.** It holds 41,088 rows (856 stores over 48 days) and matches the `python -m src.predict` run behind the numbers above. Re-run that command after any retraining so the file and the model stay in step.
+- **The dashboard cache is built from the champion, not by the dashboard itself.** The committed cache records the model source as `registry:retail_sales_best@champion (v3)` and its own validation RMSPE is 0.1356, the same held-out window as the model. It goes stale the moment the model is retrained, so re-run `python dashboard/build_cache.py` after every training run, or the Demand Forecast tab will show the previous model's forecasts.
 - **Retraining cadence.** Retrain monthly, and after any pricing, assortment or store-opening change, because the model learns store averages from history.
